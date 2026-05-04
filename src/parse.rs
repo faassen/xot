@@ -43,6 +43,15 @@ impl ElementBuilder {
     }
 }
 
+/// Options for controlling XML parsing behavior.
+#[derive(Debug, Clone, Default)]
+pub struct ParseOptions {
+    /// If true, duplicate `xml:id` values are silently accepted
+    /// (first occurrence wins for `id()` lookups). If false (default),
+    /// duplicate `xml:id` values cause a [`ParseError::DuplicateId`] error.
+    pub allow_duplicate_ids: bool,
+}
+
 struct DocumentBuilder {
     tree: NodeId,
     current_node_id: NodeId,
@@ -51,10 +60,11 @@ struct DocumentBuilder {
     seen_ids: HashSet<String>,
     id_nodes: HashMap<String, NodeId>,
     xml_id_id: NameId,
+    allow_duplicate_ids: bool,
 }
 
 impl DocumentBuilder {
-    fn new(xot: &mut Xot) -> Self {
+    fn new(xot: &mut Xot, options: &ParseOptions) -> Self {
         let document = xot.arena.new_node(Value::Document);
         let mut name_id_builder = NameIdBuilder::new(xot.base_prefixes().into_iter().collect());
         let base_prefixes = vec![(xot.empty_prefix_id, xot.no_namespace_id)];
@@ -67,6 +77,7 @@ impl DocumentBuilder {
             seen_ids: HashSet::new(),
             id_nodes: HashMap::new(),
             xml_id_id: xot.xml_id_id,
+            allow_duplicate_ids: options.allow_duplicate_ids,
         }
     }
 
@@ -169,16 +180,19 @@ impl DocumentBuilder {
             // if we see xml:id, check that they aren't a duplicate
             // and keep track of all node ids that have an xml:id
             if name_id == self.xml_id_id {
-                if self.seen_ids.contains(&attribute_builder.value) {
+                if !self.allow_duplicate_ids
+                    && self.seen_ids.contains(&attribute_builder.value)
+                {
                     return Err(ParseError::DuplicateId(
                         attribute_builder.value,
                         attribute_builder.value_span,
                     ));
                 }
-                self.seen_ids.insert(attribute_builder.value.clone());
-                // use entry api to add node id for the value given
-                self.id_nodes
-                    .insert(attribute_builder.value.clone(), node_id);
+                if self.seen_ids.insert(attribute_builder.value.clone()) {
+                    // first occurrence wins for id() lookups
+                    self.id_nodes
+                        .insert(attribute_builder.value.clone(), node_id);
+                }
             }
 
             let attribute_node = xot.arena.new_node(Value::Attribute(Attribute {
@@ -563,8 +577,18 @@ impl Xot {
     /// [`SpanInfo`](`crate::SpanInfo`) which describes where nodes in the
     /// tree are located in the source text.
     pub fn parse_with_span_info(&mut self, xml: &str) -> Result<(Node, SpanInfo), ParseError> {
+        self.parse_with_span_info_and_options(xml, &ParseOptions::default())
+    }
+
+    /// Parse a string containing XML into a document node. Retain span
+    /// information. Accept [`ParseOptions`] to control parsing behavior.
+    pub fn parse_with_span_info_and_options(
+        &mut self,
+        xml: &str,
+        options: &ParseOptions,
+    ) -> Result<(Node, SpanInfo), ParseError> {
         let tokenizer = Tokenizer::from(xml);
-        let (span_info, builder) = self._parse(tokenizer)?;
+        let (span_info, builder) = self._parse(tokenizer, options)?;
         // we expect both a document as the current node (everything else being
         // closed) *and* the content of this node containing a single element
         // if not, we have a problem. We want to produce a parse error for
@@ -628,8 +652,18 @@ impl Xot {
         &mut self,
         xml: &str,
     ) -> Result<(Node, SpanInfo), ParseError> {
+        self.parse_fragment_with_span_info_and_options(xml, &ParseOptions::default())
+    }
+
+    /// Parse a string containing an XML fragment. Retain span information.
+    /// Accept [`ParseOptions`] to control parsing behavior.
+    pub fn parse_fragment_with_span_info_and_options(
+        &mut self,
+        xml: &str,
+        options: &ParseOptions,
+    ) -> Result<(Node, SpanInfo), ParseError> {
         let tokenizer = Tokenizer::from_fragment(xml, 0..xml.len());
-        let (span_info, builder) = self._parse(tokenizer)?;
+        let (span_info, builder) = self._parse(tokenizer, options)?;
         if builder.is_current_node_document(self) {
             let document_node = Node::new(builder.tree);
             self.id_nodes_map
@@ -650,10 +684,11 @@ impl Xot {
     fn _parse(
         &mut self,
         mut tokenizer: Tokenizer<'_>,
+        options: &ParseOptions,
     ) -> Result<(SpanInfo, DocumentBuilder), ParseError> {
         use Token::*;
 
-        let mut builder = DocumentBuilder::new(self);
+        let mut builder = DocumentBuilder::new(self, options);
         let mut span_info = SpanInfo::new();
 
         let mut position;
@@ -794,6 +829,19 @@ impl Xot {
     /// ```
     pub fn parse(&mut self, xml: &str) -> Result<Node, ParseError> {
         self.parse_with_span_info(xml).map(|(node, _)| node)
+    }
+
+    /// Parse a string containing XML into a document node, with options.
+    ///
+    /// Like [`Xot::parse`], but accepts [`ParseOptions`] to control parsing
+    /// behavior (e.g. allowing duplicate `xml:id` values).
+    pub fn parse_with_options(
+        &mut self,
+        xml: &str,
+        options: &ParseOptions,
+    ) -> Result<Node, ParseError> {
+        self.parse_with_span_info_and_options(xml, options)
+            .map(|(node, _)| node)
     }
 
     /// Parse a string containing an XML fragment into a document node.
