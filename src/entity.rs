@@ -240,6 +240,19 @@ pub(crate) fn serialize_attribute<'a, N: Normalizer>(
                 change = true;
                 result.push_str("&quot;")
             }
+            // Literal attribute whitespace would be normalized to spaces on parsing.
+            '\t' => {
+                change = true;
+                result.push_str("&#x9;")
+            }
+            '\n' => {
+                change = true;
+                result.push_str("&#xA;")
+            }
+            '\r' => {
+                change = true;
+                result.push_str("&#xD;")
+            }
             _ => result.push(c),
         }
     }
@@ -455,6 +468,14 @@ mod tests {
             serialize_attribute(text.into(), &NoopNormalizer),
             "&amp;&lt;&quot;"
         );
+    }
+
+    #[test]
+    fn test_serialize_attribute_whitespace() {
+        let text = "a\tb\nc\rd e";
+        let serialized = serialize_attribute(text.into(), &NoopNormalizer);
+        assert_eq!(serialized, "a&#x9;b&#xA;c&#xD;d e");
+        assert_eq!(parse_attribute(serialized, 0).unwrap(), text);
     }
 
     #[test]
